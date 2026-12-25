@@ -70,3 +70,96 @@ export function shouldDisableChromiumSandbox(): boolean {
 
   return false;
 }
+
+export interface EnvProxyConfig {
+  host: string;
+  port: number;
+  protocol: string;
+  username?: string;
+  password?: string;
+  bypass?: string;
+}
+
+const PROXY_ENV_KEYS = [
+  'HTTPS_PROXY',
+  'https_proxy',
+  'ALL_PROXY',
+  'all_proxy',
+  'HTTP_PROXY',
+  'http_proxy',
+] as const;
+
+const DEFAULT_PROXY_PORTS: Record<string, number> = {
+  http: 80,
+  https: 443,
+  socks: 1080,
+  socks4: 1080,
+  socks5: 1080,
+  socks5h: 1080,
+};
+
+/**
+ * Parse the standard proxy environment variables.
+ *
+ * Many corporate, CI and sandbox environments can only reach the internet
+ * through a proxy named by HTTPS_PROXY / ALL_PROXY / HTTP_PROXY. Chromium
+ * does not read those variables by itself, so a browser launched without an
+ * explicit proxy config tries a direct connection and fails with
+ * ERR_TUNNEL_CONNECTION_FAILED / ERR_CONNECTION_RESET even though every
+ * other tool on the machine works. Returning the parsed proxy here lets
+ * connect() hand it to Playwright when the caller gave no explicit proxy.
+ *
+ * Accepts URLs with or without a scheme, e.g.
+ *   http://user:pass@proxy.example.com:3128
+ *   proxy.example.com:3128
+ * NO_PROXY / no_proxy is passed through as Playwright's bypass list.
+ * Returns null when no usable proxy variable is set.
+ */
+export function getProxyFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): EnvProxyConfig | null {
+  let raw: string | undefined;
+  for (const key of PROXY_ENV_KEYS) {
+    const value = env[key];
+    if (value && value.trim() !== '') {
+      raw = value.trim();
+      break;
+    }
+  }
+  if (!raw) return null;
+
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw)
+    ? raw
+    : `http://${raw}`;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    return null;
+  }
+  if (!parsed.hostname) return null;
+
+  const protocol = parsed.protocol.replace(/:$/, '').toLowerCase();
+  const port = parsed.port
+    ? Number(parsed.port)
+    : DEFAULT_PROXY_PORTS[protocol];
+  if (!port || Number.isNaN(port)) return null;
+
+  const config: EnvProxyConfig = {
+    host: parsed.hostname,
+    port,
+    protocol,
+  };
+  if (parsed.username) {
+    config.username = decodeURIComponent(parsed.username);
+  }
+  if (parsed.password) {
+    config.password = decodeURIComponent(parsed.password);
+  }
+  const bypass = env.NO_PROXY || env.no_proxy;
+  if (bypass && bypass.trim() !== '') {
+    config.bypass = bypass.trim();
+  }
+  return config;
+}
