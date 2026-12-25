@@ -74,6 +74,17 @@ function pickRandomFingerprint(): FingerprintConfig {
   return { ...base, userAgent };
 }
 
+/**
+ * Chromium reports a failed navigation by landing on an internal error
+ * page (chrome-error://chromewebdata/) instead of the requested URL.
+ * That is a failure, never a success: treating it as "recovered" made
+ * navigate return success:true for pages that never loaded, e.g. when a
+ * proxy/firewall reset the connection (ERR_CONNECTION_RESET).
+ */
+function isBrowserErrorUrl(url: string): boolean {
+  return url.startsWith('chrome-error://') || url.startsWith('chrome://error');
+}
+
 export const browserHandlers = {
   async browser_init(params: BrowserInitParams = {}) {
     notifyProgress('browser_init', 'started', 'Initializing browser...');
@@ -435,8 +446,18 @@ export const browserHandlers = {
           await newTab.goto(params.url, { waitUntil: 'domcontentloaded' }).catch(() => {});
         }
         const title = await newTab.title().catch(() => 'New Tab');
-        notifyProgress('navigate', 'completed', `New tab opened: ${title}`);
-        return { success: true, url: newTab.url(), title, totalTabs: allPages.length + 1, videoRecording: (targetContext as any)._realBrowserRecording === true };
+        const newTabUrl = newTab.url();
+        const navigationFailed = !!params.url && isBrowserErrorUrl(newTabUrl);
+        notifyProgress('navigate', navigationFailed ? 'error' : 'completed',
+          navigationFailed ? `New tab navigation failed: ${params.url}` : `New tab opened: ${title}`);
+        return {
+          success: !navigationFailed,
+          url: newTabUrl,
+          title,
+          totalTabs: allPages.length + 1,
+          videoRecording: (targetContext as any)._realBrowserRecording === true,
+          ...(navigationFailed ? { error: `Navigation to ${params.url} failed: browser error page. Check network/proxy settings.` } : {}),
+        };
       }
 
       if (tabAction === 'close') {
@@ -510,6 +531,20 @@ export const browserHandlers = {
 
         await new Promise(r => setTimeout(r, 500));
 
+        // page.goto can resolve while Chromium sits on its internal error
+        // page (connection reset, proxy failure, DNS failure...). Surface
+        // that as a navigation error so the retry loop — and ultimately
+        // the caller — sees the real failure instead of success:true.
+        if (isBrowserErrorUrl(page.url())) {
+          const bodyText = await page.evaluate(() => document.body?.innerText || '').catch(() => '');
+          const netError = bodyText.match(/ERR_[A-Z_]+/)?.[0];
+          throw new Error(
+            `Navigation to ${url} failed: browser error page` +
+            (netError ? ` (${netError})` : '') +
+            '. Check network/proxy settings (HTTPS_PROXY is honoured when no explicit proxy is given).'
+          );
+        }
+
         let title = '';
         try {
           title = await page.title();
@@ -560,7 +595,7 @@ export const browserHandlers = {
 
           try {
             const currentUrl = page.url();
-            if (currentUrl && currentUrl !== 'about:blank') {
+            if (currentUrl && currentUrl !== 'about:blank' && !isBrowserErrorUrl(currentUrl)) {
               const title = await page.title().catch(() => 'Unknown');
               notifyProgress('navigate', 'completed', `Loaded after recovery: ${title}`, { url: currentUrl, title });
               return { success: true, url: currentUrl, title, recovered: true };
