@@ -272,6 +272,7 @@ Configure default behavior globally from your MCP client's `env` block:
 | Variable | Values | Default | Description |
 |:---|:---|:---|:---|
 | `HEADLESS` | `true` / `false` | `false` (desktop) / `true` (CI) | Run browser in headless mode or visible window |
+| `HTTPS_PROXY` / `ALL_PROXY` / `HTTP_PROXY` | proxy URL | — | Proxy used when `browser_init` is called without an explicit `proxy` (e.g. `http://user:pass@proxy.example.com:3128`); `NO_PROXY` sets the bypass list |
 | `AI_HEALING` | `true` / `false` | `true` | Auto-repair broken CSS selectors in `click`/`type` |
 | `ENABLE_BLOCKER` | `true` / `false` | `true` | Block ads, tracking trackers, and cookie notices |
 | `TURNSTILE` | `true` / `false` | `false` | Auto-assist with Cloudflare Turnstile & WAF challenges |

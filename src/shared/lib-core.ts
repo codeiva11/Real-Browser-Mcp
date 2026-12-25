@@ -7,7 +7,7 @@ import * as path from 'path';
 import * as http from 'http';
 import * as net from 'net';
 import * as tls from 'tls';
-import { getHeadlessFromEnv, shouldDisableChromiumSandbox } from './env-utils';
+import { getHeadlessFromEnv, shouldDisableChromiumSandbox, getProxyFromEnv } from './env-utils';
 import { evaluateNoGesture } from '../../lib/cjs/module/turnstile';
 import type { Browser, Page } from 'patchwright-core';
 
@@ -705,20 +705,42 @@ export function createConnect(pageController: (opts: { browser: Browser; page: P
     executablePath?: string;
     ignoreDefaultArgs?: boolean | string[];
   } = {}) {
+    // An explicit proxy argument always wins. Without one, fall back to the
+    // standard proxy environment variables: in proxied environments
+    // (corporate networks, CI, sandboxes) Chromium cannot reach the
+    // internet directly, and it does not read HTTPS_PROXY by itself, so
+    // ignoring the environment made every navigation fail there.
+    const effectiveProxy: Record<string, unknown> =
+      proxy && proxy.host && proxy.port
+        ? proxy
+        : ((getProxyFromEnv() as Record<string, unknown> | null) ?? proxy);
+
     let playwrightProxy: Record<string, unknown> | undefined = undefined;
-    if (proxy && proxy.host && proxy.port) {
+    if (effectiveProxy && effectiveProxy.host && effectiveProxy.port) {
+      const protocol = typeof effectiveProxy.protocol === 'string'
+        ? effectiveProxy.protocol
+        : typeof effectiveProxy.scheme === 'string'
+          ? effectiveProxy.scheme
+          : undefined;
       playwrightProxy = {
-        server: `${proxy.host}:${proxy.port}`
+        server: typeof effectiveProxy.server === 'string'
+          ? effectiveProxy.server
+          : protocol
+            ? `${protocol}://${effectiveProxy.host}:${effectiveProxy.port}`
+            : `${effectiveProxy.host}:${effectiveProxy.port}`
       };
-      if (proxy.username && proxy.password) {
-        playwrightProxy.username = proxy.username;
-        playwrightProxy.password = proxy.password;
+      if (effectiveProxy.username && effectiveProxy.password) {
+        playwrightProxy.username = effectiveProxy.username;
+        playwrightProxy.password = effectiveProxy.password;
+      }
+      if (typeof effectiveProxy.bypass === 'string' && effectiveProxy.bypass) {
+        playwrightProxy.bypass = effectiveProxy.bypass;
       }
     }
 
     // Start the egress-geo lookup now so it overlaps the browser launch
     // (resolveRuntimeGeo caches the in-flight promise; awaited below).
-    const geoLookup = resolveRuntimeGeo(proxy);
+    const geoLookup = resolveRuntimeGeo(effectiveProxy);
 
     // Build UA fresh every time from patchright's actual Chromium version.
     const ua = buildUserAgent();
@@ -868,7 +890,7 @@ export function createConnect(pageController: (opts: { browser: Browser; page: P
     page = await pageController({
       browser,
       page,
-      proxy,
+      proxy: effectiveProxy,
       turnstile,
     });
 
@@ -884,7 +906,7 @@ export function createConnect(pageController: (opts: { browser: Browser; page: P
         await pageController({
           browser,
           page: newPage,
-          proxy,
+          proxy: effectiveProxy,
           turnstile,
         });
       } catch (_) {
